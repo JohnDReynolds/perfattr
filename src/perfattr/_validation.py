@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
+from fractions import Fraction
 from typing import NoReturn, cast
 
 import numpy as np
@@ -37,6 +39,26 @@ def is_close(
     difference = np.abs(actual - expected)
     scale = np.maximum(np.abs(actual), np.abs(expected))
     return difference <= np.maximum(tolerance * scale, tolerance)
+
+
+def sum_signed_weights(weights: pd.Series) -> float:
+    """Return net exposure, preserving the residual when long and short positions offset.
+
+    Args:
+        weights: One period of finite float64 market or currency weights.
+
+    Returns:
+        The float64 total, or NaN if the unit-weight check must reject an unrepresentable total.
+    """
+    try:
+        return math.fsum(weights)
+    except OverflowError:
+        # A partial sum can exceed float64 even when the final net exposure is one.
+        exact = sum(Fraction.from_float(weight) for weight in weights)
+        try:
+            return float(exact)
+        except OverflowError:
+            return math.nan
 
 
 def sum_by_period(
