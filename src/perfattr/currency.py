@@ -32,7 +32,6 @@ from perfattr._validation import (
     raise_invalid,
     require_exact_columns,
     sum_by_period as _sum_by_period,
-    sum_signed_weights,
 )
 
 
@@ -223,8 +222,14 @@ def _validate_weight_totals(
     tolerance: float,
 ) -> None:
     """Require one unit of total market or net currency exposure per period."""
-    periods = frame.groupby(list(_PERIOD_COLUMNS), sort=False, observed=True)
-    totals = periods[weight_column].agg(sum_signed_weights)
+    totals = cast(
+        pd.Series,
+        frame.groupby(
+            list(_PERIOD_COLUMNS),
+            sort=False,
+            observed=True,
+        )[weight_column].sum(),
+    )
     weight_sums = np.asarray(totals, dtype=np.float64)
     if not _is_close(weight_sums, np.ones_like(weight_sums), tolerance).all():
         _raise_input_error(context, "weights must sum to 1.0 within tolerance")
