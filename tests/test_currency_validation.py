@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from perfattr import AttributionError, calculate_currency_attribution
+from perfattr import AttributionError, CurrencyAttributionResult, calculate_currency_attribution
 from perfattr._schemas import (
     CURRENCY_EXPOSURE_INPUT_COLUMNS,
     CURRENCY_MARKET_INPUT_COLUMNS,
@@ -256,6 +256,47 @@ def test_each_frames_weights_must_sum_to_one(frame_index: int) -> None:
 
     with pytest.raises(AttributionError, match="weights must sum to 1.0 within tolerance"):
         _public_call(inputs)
+
+
+def _zero_return_attribution(weights: tuple[float, ...]) -> CurrencyAttributionResult:
+    """Isolate currency weight validation with identical sides and zero returns."""
+    period = ("2024-01-01", "2024-01-31")
+    markets = pd.DataFrame(
+        [(*period, "M", 1.0, 0.0, 0.0)], columns=CURRENCY_MARKET_INPUT_COLUMNS
+    )
+    currencies = pd.DataFrame(
+        [(*period, str(index), weight, 0.0) for index, weight in enumerate(weights)],
+        columns=CURRENCY_EXPOSURE_INPUT_COLUMNS,
+    )
+    return calculate_currency_attribution(
+        markets, markets.copy(), currencies, currencies.copy(), base_currency="USD"
+    )
+
+
+@pytest.mark.parametrize("weights", [
+    (1e16, -1e16, 1.0),
+    (1e16, 1.0, -1e16),
+    (1e308, 1e308, -1e308, -1e308, 1.0),
+])
+def test_offsetting_weights_preserve_unit_exposure(weights: tuple[float, ...]) -> None:
+    """Opposite pairs cancel to leave one, even when their positive subtotal overflows."""
+    result = _zero_return_attribution(weights)
+
+    assert result.period_summary["total_log_effect"].tolist() == [0.0]
+    assert result.reconciliation["total_reconciled"].tolist() == [True]
+
+
+@pytest.mark.parametrize("weights", [
+    (1.0, -1e16, 1.0, 1e16),
+    (1e16, 1.0, -1e16, 1.0),
+    (1e308, 1e308),
+])
+def test_nonunit_exposure_is_rejected_after_summation(weights: tuple[float, ...]) -> None:
+    """Reject both orders of a net exposure of two, and a total beyond float64 range."""
+    with pytest.raises(
+        AttributionError, match=r"portfolio_currencies input weights must sum to 1\.0"
+    ):
+        _zero_return_attribution(weights)
 
 
 @pytest.mark.parametrize("frame_index", range(4))
