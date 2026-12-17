@@ -2,11 +2,63 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from perfattr._validation import normalize_identity, normalize_numeric
+from perfattr._validation import normalize_dates, normalize_identity, normalize_numeric
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param(pd.Series([20240101]), id="numeric-dtype"),
+        pytest.param(pd.Series([True]), id="boolean-dtype"),
+        pytest.param(pd.Series(["2024-01-01", 20240201], dtype=object), id="mixed-integer"),
+        pytest.param(pd.Series([date(2024, 1, 1), 20240201.0], dtype=object), id="mixed-float"),
+        pytest.param(pd.Series(pd.Categorical(["2024-01-01", 20240201])), id="category"),
+    ],
+)
+def test_normalize_dates_rejects_numeric_and_boolean_values(values: pd.Series) -> None:
+    """Calendar inputs must never treat a number as an epoch offset."""
+    frame = pd.DataFrame({"from_date": values})
+    before = frame.copy(deep=True)
+
+    with pytest.raises(ValueError, match="test input.*from_date.*must contain dates"):
+        normalize_dates(frame, "from_date", "test input", ValueError)
+
+    pd.testing.assert_frame_equal(frame, before)
+
+
+@pytest.mark.parametrize("categorical", [False, True], ids=["object", "categorical"])
+def test_normalize_dates_accepts_mixed_calendar_types(categorical: bool) -> None:
+    """A mixed object column can contain valid dates with different representations."""
+    values = pd.Series(
+        [
+            "2024-01-01",
+            date(2024, 2, 29),
+            pd.Timestamp("2024-03-01 12:00"),
+            np.datetime64("2024-04-01"),
+        ],
+        dtype=object,
+    )
+    if categorical:
+        # A numeric category that no row uses does not make the observed dates invalid.
+        values = pd.Series(pd.Categorical(values, categories=[*values, 20240101]))
+    frame = pd.DataFrame({"from_date": values})
+    before = frame.copy(deep=True)
+
+    normalized = normalize_dates(frame, "from_date", "test input", ValueError)
+
+    expected = pd.Series(
+        ["2024-01-01", "2024-02-29", "2024-03-01", "2024-04-01"],
+        dtype="datetime64[ns]",
+        name="from_date",
+    )
+    pd.testing.assert_series_equal(normalized, expected)
+    pd.testing.assert_frame_equal(frame, before)
 
 
 @pytest.mark.parametrize(

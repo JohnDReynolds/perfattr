@@ -576,6 +576,52 @@ def test_date_window_filters_whole_periods_by_inclusive_endpoint() -> None:
     assert list(prepared.portfolio["quantity_of_days"]) == [31, 29]
 
 
+@pytest.mark.parametrize("side", ["portfolio", "benchmark"])
+def test_prepare_rejects_mixed_numeric_dates_before_alignment(side: str) -> None:
+    """A malformed January period must raise before alignment can omit its 4% return."""
+    valid = _native_side([0.04, 0.02, 0.03]).iloc[:2]
+    invalid = valid.assign(
+        from_date=[20240101, "2024-02-01"],
+        thru_date=[20240131, "2024-02-29"],
+    )
+    before = invalid.copy(deep=True)
+    portfolio, benchmark = (invalid, valid) if side == "portfolio" else (valid, invalid)
+
+    with pytest.raises(PreparationError, match=rf"{side} input.*from_date.*must contain dates"):
+        prepare_attribution(portfolio, benchmark)
+
+    pd.testing.assert_frame_equal(invalid, before)
+
+
+def test_prepare_rejects_mixed_numeric_effective_date_before_classification() -> None:
+    """A March assignment cannot receive January A's 50% × 2% = 1% contribution."""
+    source = pd.DataFrame(
+        {
+            "from_date": ["2024-01-01", "2024-01-01"],
+            "thru_date": ["2024-01-31", "2024-01-31"],
+            "identifier": ["A", "B"],
+            "weight": [0.5, 0.5],
+            "return": [0.02, 0.0],
+        }
+    )
+    mapping = pd.DataFrame(
+        {
+            "from_date": [20240301, "2024-01-01"],
+            "thru_date": ["2024-03-31", "2024-01-31"],
+            "identifier": ["A", "B"],
+            "classification_identifier": ["X", "Y"],
+        }
+    )
+    before_source = source.copy(deep=True)
+    before_mapping = mapping.copy(deep=True)
+
+    with pytest.raises(PreparationError, match="portfolio input mapping.*from_date.*dates"):
+        prepare_attribution(source, source, portfolio_mapping=mapping)
+
+    pd.testing.assert_frame_equal(source, before_source)
+    pd.testing.assert_frame_equal(mapping, before_mapping)
+
+
 @pytest.mark.parametrize(
     ("kwargs", "error_type", "message"),
     [

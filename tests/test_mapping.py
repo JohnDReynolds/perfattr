@@ -208,6 +208,25 @@ def test_effective_mapping_normalizes_dates_identities_duplicates_and_order() ->
     pd.testing.assert_frame_equal(mapping, mapping_before)
 
 
+@pytest.mark.parametrize("missing_text", ["", "NaT"])
+def test_effective_mapping_rejects_text_that_parses_as_missing(missing_text: str) -> None:
+    """Both effective bounds must denote calendar days, even in a text column."""
+    mapping = pd.DataFrame(
+        {
+            "from_date": ["2024-01-01", "2024-01-01"],
+            "thru_date": [missing_text, "2024-01-31"],
+            "identifier": ["A", "B"],
+            "classification_identifier": ["X", "Y"],
+        }
+    )
+    before = mapping.copy(deep=True)
+
+    with pytest.raises(PreparationError, match="mapping input.*thru_date.*null values"):
+        normalize_mapping(mapping)
+
+    pd.testing.assert_frame_equal(mapping, before)
+
+
 def test_empty_effective_mapping_retains_canonical_dtypes() -> None:
     """An empty dated mapping should remain distinguishable from an empty static one."""
     mapping = pd.DataFrame(
