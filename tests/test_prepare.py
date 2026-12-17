@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 from typing import Any, cast
 
 import numpy as np
@@ -248,6 +249,61 @@ def test_prepare_rejects_exact_mapped_return_outside_calculation_domain() -> Non
             portfolio_mapping=mapping,
             benchmark_mapping=mapping,
         )
+
+
+@pytest.mark.parametrize("side", ["portfolio", "benchmark"])
+@pytest.mark.parametrize("tiny_residual", [False, True], ids=["exact-zero", "one-ulp"])
+def test_prepare_preserves_signed_classification_weight(side: str, tiny_residual: bool) -> None:
+    """Offsetting legs must keep their contribution and divide only by a real exposure.
+
+    Binary-equal ±0.10 and ±0.30 cancel exactly. Moving +0.10 by one ULP leaves
+    precisely that increment as the group weight. The HEDGE row falls through and
+    collides with the three mapped legs. Its authoritative 1% contribution survives
+    either case, in addition to 0.5% cash on each side.
+    """
+    dates = {"from_date": "2024-01-01", "thru_date": "2024-01-31"}
+    positive_weight = math.nextafter(0.10, math.inf) if tiny_residual else 0.10
+    expected_weight = math.ulp(0.10) if tiny_residual else 0.0
+    source = pd.DataFrame(
+        {
+            **dates,
+            "identifier": ["A", "B", "C", "HEDGE", "CASH"],
+            "weight": [-0.10, -0.30, 0.30, positive_weight, 1.0],
+            "return": [0.0, 0.0, 0.0, 0.08, 0.005],
+            "contribution": [0.0, 0.0, 0.0, 0.01, 0.005],
+        }
+    )
+    cash = source.iloc[[-1]].copy(deep=True)
+    mapping = pd.DataFrame(
+        {"identifier": ["A", "B", "C"], "classification_identifier": ["HEDGE"] * 3}
+    )
+    if side == "benchmark":
+        mapping = mapping.assign(**dates)
+    before = tuple(frame.copy(deep=True) for frame in (source, cash, mapping))
+
+    if side == "portfolio":
+        prepared = prepare_attribution(source, cash, portfolio_mapping=mapping)
+        mapped = prepared.portfolio
+    else:
+        prepared = prepare_attribution(cash, source, benchmark_mapping=mapping)
+        mapped = prepared.benchmark
+
+    assert list(mapped["identifier"]) == ["CASH", "HEDGE"]
+    hedge = mapped.iloc[1]
+    assert hedge["weight"] == expected_weight
+    assert hedge["contribution"] == 0.01
+    if tiny_residual:
+        assert hedge["return"] == 0.01 / expected_weight
+    else:
+        assert pd.isna(hedge["return"])
+
+    result = calculate_attribution(prepared.portfolio, prepared.benchmark)
+    assert result.period_summary["active_return"].tolist() == pytest.approx(
+        [0.01 if side == "portfolio" else -0.01]
+    )
+    assert prepared.reconciliation["passed"].all()
+    for original, snapshot in zip((source, cash, mapping), before, strict=True):
+        pd.testing.assert_frame_equal(original, snapshot)
 
 
 def test_preparation_result_has_stable_schemas_order_and_dtypes() -> None:

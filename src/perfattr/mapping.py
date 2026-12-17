@@ -19,6 +19,7 @@ from perfattr._validation import (
     raise_invalid,
     require_exact_columns,
     sum_by_period,
+    sum_signed_weights,
 )
 
 
@@ -516,7 +517,24 @@ def _validate_mapping_conservation(
 
 
 def _roll_up_mapping(performance: pd.DataFrame, context: str) -> pd.DataFrame:
-    """Aggregate mapped weights and contributions at source-period granularity."""
+    """Aggregate mapped weights and contributions at source-period granularity.
+
+    Args:
+        performance: Normalized holdings with resolved classification identifiers.
+        context: Human-readable side included in validation errors.
+
+    Returns:
+        Mapped rows with constituent weights and contributions summed separately
+        and effective returns derived from the two totals.
+
+    Raises:
+        PreparationError: If a mapped total or a defined return is non-finite.
+
+    Notes:
+        Accurate summation for signed weights preserves both exact cancellation
+        and genuine nonzero exposure. The exact-zero return rule then distinguishes
+        a zero contribution from an undefined effective return.
+    """
     group_columns = [
         "from_date",
         "thru_date",
@@ -524,7 +542,11 @@ def _roll_up_mapping(performance: pd.DataFrame, context: str) -> pd.DataFrame:
         "identifier",
     ]
     grouped = performance.groupby(group_columns, sort=True, observed=True)
-    summed = cast(pd.DataFrame, grouped[["weight", "contribution"]].sum())
+    if np.any(_float_array(performance, "weight") < 0.0):
+        summed = cast(pd.DataFrame, grouped[["contribution"]].sum())
+        summed["weight"] = grouped["weight"].agg(sum_signed_weights)
+    else:
+        summed = cast(pd.DataFrame, grouped[["weight", "contribution"]].sum())
     mapped = summed.reset_index()
     mapped["return"] = _derive_mapped_returns(mapped, context)
     return cast(
