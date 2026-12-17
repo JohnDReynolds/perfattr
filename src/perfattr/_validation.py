@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from datetime import date
 from fractions import Fraction
 from typing import NoReturn, cast
 
@@ -140,11 +141,20 @@ def normalize_dates(
     Raises:
         ValueError: Using ``error_type`` for null, numeric, invalid, or timezone-aware
             values.
+
+    Notes:
+        Text and calendar scalars can share a column. Numeric values in mixed
+        columns must be rejected before pandas can parse them as epoch offsets.
     """
     values = cast(pd.Series, frame[column])
     if has_true(values.isna()):
         raise_invalid(error_type, context, f"column {column!r} contains null values")
     if is_numeric_dtype(values.dtype) or is_bool_dtype(values.dtype):
+        raise_invalid(error_type, context, f"column {column!r} must contain dates")
+    inferred = infer_dtype(values, skipna=False)
+    if inferred not in {"string", "date", "datetime", "datetime64", "empty"} and not all(
+        isinstance(value, (str, date, np.datetime64)) for value in values
+    ):
         raise_invalid(error_type, context, f"column {column!r} must contain dates")
 
     try:
@@ -152,6 +162,8 @@ def normalize_dates(
     except (TypeError, ValueError, OverflowError) as error:
         raise error_type(f"{context} column {column!r} contains an invalid date") from error
 
+    if has_true(normalized.isna()):
+        raise_invalid(error_type, context, f"column {column!r} contains null values")
     if isinstance(normalized.dtype, pd.DatetimeTZDtype):
         raise_invalid(error_type, context, f"column {column!r} must be timezone-naive")
     if not is_datetime64_dtype(normalized.dtype):
