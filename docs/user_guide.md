@@ -210,9 +210,14 @@ methods report selection and interaction separately. The
 | `cumulative` | Chronological period values and cumulative prefixes |
 | `reconciliation` | Positive evidence for every checked financial identity |
 
-A concise period report usually needs only:
+A concise period report can include all the selected method's effect components.
+Include interaction when the result has a separate interaction column:
 
 ```python
+effect_columns = ["allocation_effect", "selection_effect"]
+if "interaction_effect" in result.period_summary.columns:
+    effect_columns.append("interaction_effect")
+
 period_report = result.period_summary[
     [
         "from_date",
@@ -220,8 +225,7 @@ period_report = result.period_summary[
         "portfolio_return",
         "benchmark_return",
         "active_return",
-        "allocation_effect",
-        "selection_effect",
+        *effect_columns,
         "total_effect",
     ]
 ]
