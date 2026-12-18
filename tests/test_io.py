@@ -1,10 +1,11 @@
-"""Tests for canonical local CSV loading and classification metadata."""
+"""Tests for canonical source-frame normalization, CSV loading and classification metadata."""
 
 from __future__ import annotations
 
 import io
 import os
 from pathlib import Path
+from threading import Lock
 from typing import Any, cast
 
 import numpy as np
@@ -13,6 +14,7 @@ import pytest
 
 from perfattr import (
     PreparationError,
+    normalize_performance,
     prepare_attribution,
     read_classification_csv,
     read_mapping_csv,
@@ -27,6 +29,215 @@ def _write(path: Path, contents: str) -> Path:
     """Write one UTF-8 test fixture and return its path."""
     path.write_text(contents, encoding="utf-8")
     return path
+
+
+def _performance_master() -> pd.DataFrame:
+    """Return two independent code streams with repeated keys and unequal date coverage."""
+    return pd.DataFrame(
+        [
+            ("1", "2024-01-01", "2024-01-31", "007", 1.0, 0.02, "Other"),
+            ("01", "2024-02-01", "2024-02-29", "007", 1.0, 0.03, "Seven"),
+            (" 01 ", "2024-01-01", "2024-01-31", "008", 0.2, 0.0, "Eight"),
+            ("01", "2024-01-01", "2024-01-31", "FEE", 0.0, np.nan, "Fee"),
+            ("01", "2024-01-01", "2024-01-31", " 007 ", 0.8, 0.05, "Seven"),
+        ],
+        columns="portfolio_code from_date thru_date identifier weight return name".split(),
+        index=pd.Index([5, 5, 2, 2, 5], name="portfolio_code"),
+    )
+
+
+@pytest.mark.parametrize("authoritative", [False, True])
+def test_normalize_performance_preserves_master_source_contract(
+    tmp_path: Path, authoritative: bool
+) -> None:
+    """Validate each code and period, preserving source identity and contribution provenance.
+
+    Code 01 has January weights 0.8 + 0.2 + 0 = 1 and February weight 1.
+    Code 1 independently has weight 1 in January; the repeated identifier is valid.
+    January's returns-only contribution derives to 0.8 * 0.05 = 0.04.
+    Supplied contributions 0.041, -0.001 and -0.001 instead total 0.039.
+    """
+    master = _performance_master()
+    master["ignored"] = "drop me"
+    if authoritative:
+        master["contribution"] = [0.022, 0.03, -0.001, -0.001, 0.041]
+    original = master.copy(deep=True)
+
+    result = normalize_performance(master)
+
+    expected = pd.DataFrame(
+        {
+            "from_date": pd.to_datetime(
+                ["2024-01-01"] * 3 + ["2024-02-01", "2024-01-01"]
+            ).astype("datetime64[ns]"),
+            "thru_date": pd.to_datetime(
+                ["2024-01-31"] * 3 + ["2024-02-29", "2024-01-31"]
+            ).astype("datetime64[ns]"),
+            "identifier": pd.Series(["007", "008", "FEE", "007", "007"], dtype="string[python]"),
+            "weight": [0.8, 0.2, 0.0, 1.0, 1.0],
+            "return": [0.05, 0.0, np.nan, 0.03, 0.02],
+        }
+    )
+    if authoritative:
+        expected["contribution"] = [0.041, -0.001, -0.001, 0.03, 0.022]
+    expected["portfolio_code"] = pd.Series(["01"] * 4 + ["1"], dtype="string[python]")
+    expected["name"] = pd.Series(["Seven", "Eight", "Fee", "Seven", "Other"])
+    pd.testing.assert_frame_equal(result, expected)
+    pd.testing.assert_frame_equal(master, original)
+
+    path = tmp_path / "master.csv"
+    master.to_csv(path, index=False)
+    pd.testing.assert_frame_equal(read_performance_csv(path), expected)
+
+    prepared = prepare_attribution(
+        select_portfolio(result, "01"), select_portfolio(result, "01")
+    )
+    january = prepared.portfolio.loc[
+        prepared.portfolio["thru_date"] == pd.Timestamp("2024-01-31")
+    ]
+    assert january["contribution"].sum() == pytest.approx(0.039 if authoritative else 0.04)
+    derived = prepared.reconciliation["check"].eq("derived_contribution").any()
+    assert bool(derived) == (not authoritative)
+
+    result.loc[0, "weight"] = 0.0
+    pd.testing.assert_frame_equal(master, original)
+
+
+def test_normalize_performance_rejects_invalid_unselected_code() -> None:
+    """An unselected portfolio's 85% weight total must fail whole-master admission."""
+    master = _performance_master()
+    master.loc[master["portfolio_code"] == "1", "weight"] = 0.85
+    before = master.copy(deep=True)
+
+    with pytest.raises(PreparationError, match="portfolio '1'.*weights must sum to 1.0"):
+        normalize_performance(master)
+
+    pd.testing.assert_frame_equal(master, before)
+
+
+def test_normalize_performance_applies_tolerance_to_each_master_stream() -> None:
+    """A rounded unselected stream is admitted only at the requested tolerance."""
+    master = _performance_master()
+    master.loc[master["portfolio_code"] == "1", "weight"] = 0.9999999999
+
+    with pytest.raises(PreparationError, match="portfolio '1'.*weights must sum to 1.0"):
+        normalize_performance(master)
+
+    result = normalize_performance(master, reconciliation_tolerance=5e-9)
+
+    assert len(result) == len(master)
+    assert result.loc[result["portfolio_code"] == "1", "weight"].iloc[0] == 0.9999999999
+
+
+def test_normalize_performance_rejects_overlapping_periods_within_a_code() -> None:
+    """Periods may overlap across codes, but never within one normalized code."""
+    master = _performance_master()
+    master.loc[master["thru_date"] == "2024-02-29", "from_date"] = "2024-01-15"
+
+    with pytest.raises(PreparationError, match="portfolio '01'.*overlapping source periods"):
+        normalize_performance(master)
+
+
+def test_normalize_ordinary_performance_uses_source_tolerance_and_ignores_index() -> None:
+    """An ordinary stream retains supplied columns and accepts only approved rounding."""
+    frame = pd.DataFrame(
+        {
+            "from_date": ["2024-01-01", "2024-01-01"],
+            "thru_date": ["2024-01-31", "2024-01-31"],
+            "identifier": ["B", "A"],
+            "weight": [0.4999999999, 0.4999999999],
+            "return": [0.02, 0.01],
+        },
+        index=pd.Index([3, 3], name="thru_date"),
+    )
+    with pytest.raises(PreparationError, match="weights must sum to 1.0"):
+        normalize_performance(frame)
+
+    result = normalize_performance(frame, reconciliation_tolerance=5e-9)
+
+    assert list(result.columns) == ["from_date", "thru_date", "identifier", "weight", "return"]
+    assert list(result["identifier"]) == ["A", "B"]
+    assert list(result["weight"]) == [0.4999999999, 0.4999999999]
+    assert list(result["return"]) == [0.01, 0.02]
+    assert result.index.equals(pd.RangeIndex(2))
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "message"),
+    [
+        ("weight", "1.0", "weight.*must contain numbers"),
+        ("portfolio_code", 1, "portfolio_code.*must contain non-null strings"),
+        ("from_date", 20240101, "from_date.*must contain dates"),
+    ],
+)
+def test_normalize_performance_rejects_noncanonical_typed_values(
+    column: str, value: str | int, message: str
+) -> None:
+    """Typed DataFrame admission must use the existing numeric, identity and date rules."""
+    master = _performance_master()
+    master[column] = value
+
+    with pytest.raises(PreparationError, match=message):
+        normalize_performance(master)
+
+
+def test_normalize_performance_rejects_duplicate_columns() -> None:
+    """Reject duplicate labels before attempting to group portfolio codes."""
+    master = _performance_master()
+    duplicate = pd.concat([master, master[["portfolio_code"]]], axis=1)
+
+    with pytest.raises(PreparationError, match="duplicate column labels"):
+        normalize_performance(duplicate)
+
+
+def test_normalize_performance_rejects_nonflat_columns() -> None:
+    """Partial MultiIndex labels are not canonical source column labels."""
+    master = _performance_master()
+    master.columns = pd.MultiIndex.from_tuples([(column, "value") for column in master.columns])
+
+    with pytest.raises(PreparationError, match="flat column labels"):
+        normalize_performance(master)
+
+
+@pytest.mark.parametrize("is_master", [False, True], ids=["ordinary", "master"])
+@pytest.mark.parametrize(
+    "metadata", [np.array([1, 2]), Lock()], ids=["array", "noncopyable"]
+)
+def test_normalize_performance_ignores_frame_attributes(
+    is_master: bool, metadata: object
+) -> None:
+    """Ignore frame attributes during source admission, preserving caller metadata."""
+    performance = _performance_master()
+    if not is_master:
+        performance = select_portfolio(performance, "01").drop(columns="portfolio_code")
+    expected = normalize_performance(performance)
+    performance.attrs["metadata"] = metadata
+
+    result = normalize_performance(performance)
+
+    pd.testing.assert_frame_equal(result, expected)
+    assert result.attrs == {}
+    assert performance.attrs["metadata"] is metadata
+
+
+def test_normalize_performance_rejects_empty_and_non_dataframe_input() -> None:
+    """Reject empty masters and inputs outside the typed public boundary."""
+    with pytest.raises(PreparationError, match="must contain performance rows"):
+        normalize_performance(_performance_master().iloc[:0])
+    with pytest.raises(TypeError, match="must be a pandas DataFrame"):
+        normalize_performance(cast(Any, []))
+
+
+@pytest.mark.parametrize(
+    ("tolerance", "error_type"),
+    [(0.0, PreparationError), (np.nan, PreparationError), (True, TypeError)],
+)
+def test_normalize_performance_rejects_invalid_tolerance(
+    tolerance: float, error_type: type[Exception]
+) -> None:
+    """Admission retains the shared positive, finite and nonboolean tolerance contract."""
+    with pytest.raises(error_type, match="reconciliation_tolerance"):
+        normalize_performance(_performance_master(), reconciliation_tolerance=tolerance)
 
 
 def test_performance_reader_preserves_master_file_identities_and_provenance(

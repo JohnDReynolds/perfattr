@@ -85,6 +85,22 @@ Selection is exact and case-sensitive after surrounding whitespace is removed.
 `read_performance_csv` validates every stream before selection; an invalid unselected
 stream is not silently ignored.
 
+For an in-memory performance master, use the same whole-master validation before
+selecting a portfolio or benchmark:
+
+```python
+from perfattr import normalize_performance, select_portfolio
+
+master = normalize_performance(master)
+portfolio = select_portfolio(master, "PORTFOLIO_1")
+benchmark = select_portfolio(master, "BENCHMARK_1")
+```
+
+`normalize_performance` returns normalized source rows, retaining portfolio codes,
+display names and any supplied authoritative contribution. It validates all source
+periods in every code and requires numeric values in DataFrame financial columns.
+The normalized rows can be passed to `prepare_attribution` after selection.
+
 ### 3. Load optional mappings
 
 Portfolio and benchmark mappings are independent. Static mapping files are headerless:

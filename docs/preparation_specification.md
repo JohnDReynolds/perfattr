@@ -73,6 +73,13 @@ def prepare_attribution(
 Supporting public entry points are:
 
 ```python
+def normalize_performance(
+    performance: pd.DataFrame,
+    *,
+    reconciliation_tolerance: float = 1e-12,
+) -> pd.DataFrame:
+    ...
+
 def select_portfolio(
     performance: pd.DataFrame,
     portfolio_code: str,
@@ -224,6 +231,37 @@ explicit exposure and return may instead use the ordinary weighted-return form.
 matching the established `ppar` contract. They do not clip or prorate a source period.
 An invalid bound or `from_date > thru_date` is an error. If filtering leaves either side
 without data, preparation fails.
+
+## Source performance normalization contract
+
+`normalize_performance` validates a source-neutral in-memory DataFrame before any
+portfolio selection or paired preparation. When `portfolio_code` is present, each
+normalized code is validated independently using the source-period and financial rules
+above. Every code and source period must satisfy the contract, including the weight
+total at the supplied reconciliation tolerance. Without `portfolio_code`, the input
+is validated as one stream.
+
+The function returns an independently owned DataFrame with a zero-based RangeIndex
+and the required source columns in this order:
+
+```text
+from_date
+thru_date
+identifier
+weight
+return
+```
+
+The optional columns `contribution`, `portfolio_code`, and `name` follow, in that
+order, only when supplied. Source contribution remains authoritative when present.
+Returns-only input retains its provenance, so no derived contribution column is
+returned. Extra columns, the input index, and DataFrame attributes are ignored.
+Rows are ordered by portfolio code when present, then by `thru_date` and `identifier`.
+
+The typed DataFrame rules apply to numeric values, dates and identities. The CSV reader
+shares the same source validation and output contract after its existing numeric
+parsing. This operation performs no selection, paired date alignment, mapping or
+consolidation and does not add `quantity_of_days`.
 
 ## Portfolio selection contract
 
