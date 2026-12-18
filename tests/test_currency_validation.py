@@ -345,6 +345,28 @@ def test_local_cash_reference_must_match_exactly_between_market_sides() -> None:
         _public_call(inputs)
 
 
+def test_cash_mismatch_reports_first_normalized_market_key() -> None:
+    """Different input orders must preserve the earliest exact cash mismatch.
+
+    January Bonds precedes February Equity in canonical order despite the caller's
+    market row order. A one-ULP cash difference is sufficient to reject each key.
+    """
+    inputs = _valid_inputs()
+    for frame in inputs[:2]:
+        frame["local_cash_return"] = [0.002, 0.001, 0.003, 0.004]
+    portfolio, benchmark, portfolio_currencies, benchmark_currencies = inputs
+    benchmark.loc[2, "local_cash_return"] = np.nextafter(0.003, np.inf)
+    benchmark.loc[3, "local_cash_return"] = np.nextafter(0.004, np.inf)
+    benchmark = benchmark.iloc[::-1]
+
+    with pytest.raises(AttributionError) as error:
+        _public_call((portfolio, benchmark, portfolio_currencies, benchmark_currencies))
+    assert str(error.value) == (
+        "portfolio and benchmark local_cash_return must match exactly at "
+        "2024-01-31 market 'Bonds'"
+    )
+
+
 def test_zero_weights_and_large_finite_returns_remain_valid_inputs() -> None:
     """The contract has no positive return ceiling and treats zero as an exposure."""
     inputs = _valid_inputs()
