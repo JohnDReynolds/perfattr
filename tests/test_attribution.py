@@ -812,7 +812,7 @@ def test_multi_period_horizon_and_cumulative_contract() -> None:
 
 
 def test_overall_return_preserves_explicit_null_across_periods() -> None:
-    """One explicit undefined supplied return should make its horizon return null."""
+    """All-null supplied returns remain undefined while defined returns compound."""
     portfolio, benchmark = _read_inputs("single_period_authoritative")
     second_portfolio = portfolio.copy(deep=True)
     second_benchmark = benchmark.copy(deep=True)
@@ -834,6 +834,57 @@ def test_overall_return_preserves_explicit_null_across_periods() -> None:
     assert asset["portfolio_return"] == pytest.approx((1.05**2) - 1.0)
     assert pd.isna(fee["portfolio_return"])
     assert pd.isna(fee["active_return"])
+
+
+@pytest.mark.parametrize(
+    ("second_return", "second_contribution", "expected_return"),
+    [(np.nan, -0.002, np.nan), (0.10, 0.0, 0.144)],
+    ids=["undefined-fee", "defined-inactive"],
+)
+def test_overall_return_preserves_mixed_source_returns(
+    second_return: float, second_contribution: float, expected_return: float
+) -> None:
+    """Compound observed returns even at zero weight, preserving explicit nulls.
+
+    Financing earns 4% in January and has zero weight in February. An undefined
+    February return makes the horizon undefined; a supplied 10% return gives
+    (1.04 * 1.10) - 1 = 0.144. Its absent benchmark return is neutral, so the
+    active return has the same value or null.
+    """
+    columns = (
+        "from_date thru_date identifier weight return contribution quantity_of_days"
+    ).split()
+    portfolio = pd.DataFrame(
+        [
+            ("2024-01-01", "2024-01-31", "ASSET", 0.8, 0.05, 0.04, 31),
+            ("2024-01-01", "2024-01-31", "FINANCING", 0.2, 0.04, 0.008, 31),
+            ("2024-02-01", "2024-02-29", "ASSET", 1.0, 0.05, 0.05, 29),
+            (
+                "2024-02-01", "2024-02-29", "FINANCING", 0.0,
+                second_return, second_contribution, 29,
+            ),
+        ],
+        columns=columns,
+    )
+    benchmark = pd.DataFrame(
+        [
+            ("2024-01-01", "2024-01-31", "ASSET", 1.0, 0.04, 0.04, 31),
+            ("2024-02-01", "2024-02-29", "ASSET", 1.0, 0.04, 0.04, 29),
+        ],
+        columns=columns,
+    )
+
+    result = calculate_attribution(portfolio, benchmark)
+
+    financing = result.overall_detail.loc[
+        result.overall_detail["identifier"] == "FINANCING"
+    ].iloc[0]
+    expected = pytest.approx(expected_return, rel=1e-12, abs=1e-12, nan_ok=True)
+    assert financing["portfolio_weight"] == pytest.approx(0.2 * 31 / 60)
+    assert financing["benchmark_return"] == pytest.approx(0.0)
+    assert financing["portfolio_return"] == expected
+    assert financing["active_return"] == expected
+    assert all(result.reconciliation["passed"])
 
 
 def test_identifier_absent_from_a_period_has_neutral_horizon_inputs() -> None:
