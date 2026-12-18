@@ -803,6 +803,130 @@ def _normalize_performance(
     )
 
 
+def _normalize_performance_streams(
+    frame: pd.DataFrame,
+    context: str,
+    reconciliation_tolerance: float,
+) -> _NormalizedPerformance:
+    """Normalize one ordinary source stream or every portfolio code.
+
+    Args:
+        frame: Typed source rows with an index that carries no source identity.
+        context: Input label included in validation errors.
+        reconciliation_tolerance: Validated tolerance for each source-period weight total.
+
+    Returns:
+        Normalized rows and supplied contribution provenance.
+
+    Raises:
+        PreparationError: If any stream has an invalid source contract.
+    """
+    if "portfolio_code" not in frame.columns:
+        return _normalize_performance(frame, context, reconciliation_tolerance)
+
+    source = frame.copy(deep=True)
+    source["portfolio_code"] = normalize_identity(
+        source, "portfolio_code", context, PreparationError
+    )
+    streams = [
+        _normalize_performance(
+            group,
+            f"{context} portfolio {code!r}",
+            reconciliation_tolerance,
+        )
+        for code, group in source.groupby(
+            "portfolio_code", sort=True, observed=True, dropna=False
+        )
+    ]
+    if not streams:
+        _raise_invalid(context, "must contain performance rows")
+    return _NormalizedPerformance(
+        pd.concat([stream.frame for stream in streams], ignore_index=True),
+        streams[0].contribution_was_supplied,
+    )
+
+
+def _normalize_performance_source(
+    frame: pd.DataFrame,
+    context: str,
+    reconciliation_tolerance: float,
+) -> pd.DataFrame:
+    """Validate source streams and return independently owned canonical source columns.
+
+    Args:
+        frame: Typed source rows with an index that carries no source identity.
+        context: Input label included in validation errors.
+        reconciliation_tolerance: Validated tolerance for each source-period weight total.
+
+    Returns:
+        Canonical source rows retaining contribution only when supplied.
+
+    Raises:
+        PreparationError: If any stream has an invalid source contract.
+    """
+    normalized = _normalize_performance_streams(frame, context, reconciliation_tolerance)
+    columns = [*_REQUIRED_COLUMNS]
+    if normalized.contribution_was_supplied:
+        columns.append("contribution")
+    columns.extend(
+        column
+        for column in ("portfolio_code", "name")
+        if column in normalized.frame.columns
+    )
+    result = cast(pd.DataFrame, normalized.frame.loc[:, columns].copy(deep=True))
+    order = ["thru_date", "identifier"]
+    if "portfolio_code" in result.columns:
+        order.insert(0, "portfolio_code")
+    return result.sort_values(order, kind="stable").reset_index(drop=True)
+
+
+def normalize_performance(
+    performance: pd.DataFrame,
+    *,
+    reconciliation_tolerance: float = _TOLERANCE,
+) -> pd.DataFrame:
+    """Validate and normalize a typed source-period performance DataFrame.
+
+    Args:
+        performance: Source-neutral rows, optionally containing multiple portfolio codes.
+        reconciliation_tolerance: Positive relative and absolute tolerance for each
+            source-period weight total.
+
+    Returns:
+        Independently owned canonical source rows ordered by portfolio code (when
+        present), period end, and identifier, with a zero-based RangeIndex. Supplied
+        contribution is retained only when present, and optional portfolio code and
+        display name columns are preserved.
+
+    Raises:
+        TypeError: If performance is not a pandas DataFrame or the tolerance is not
+            a real number.
+        PreparationError: If the schema, values, periods, or financial invariants
+            of any stream violate the preparation contract.
+
+    Notes:
+        All portfolio codes are validated independently before selection. This
+        operation ignores the input index and DataFrame attributes, never selects
+        a portfolio or aligns, maps, or consolidates periods, and uses the typed
+        DataFrame numeric contract.
+    """
+    if not isinstance(performance, pd.DataFrame):
+        raise TypeError("performance must be a pandas DataFrame")
+    tolerance = normalize_reconciliation_tolerance(
+        reconciliation_tolerance, PreparationError
+    )
+    if performance.columns.has_duplicates:
+        _raise_invalid("performance input", "contains duplicate column labels")
+    if isinstance(performance.columns, pd.MultiIndex):
+        _raise_invalid("performance input", "must contain flat column labels")
+    # Use a plain frame so arbitrary external attrs cannot affect source validation.
+    source = pd.DataFrame(performance, copy=False)
+    source.attrs = {}
+    return _normalize_performance_source(
+        source.reset_index(drop=True), "performance input", tolerance
+    )
+
+
 def select_portfolio(
     performance: pd.DataFrame,
     portfolio_code: str,
@@ -863,5 +987,6 @@ def select_portfolio(
 __all__ = [
     "PreparationError",
     "PreparationWarning",
+    "normalize_performance",
     "select_portfolio",
 ]

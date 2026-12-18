@@ -11,19 +11,12 @@ import numpy as np
 import pandas as pd
 
 from perfattr._exceptions import PreparationError
-from perfattr._schemas import PREPARED_REQUIRED_COLUMNS
-from perfattr._validation import normalize_identity, normalize_reconciliation_tolerance
+from perfattr._validation import normalize_reconciliation_tolerance
 from perfattr.classification import _normalize_classification
 from perfattr.mapping import _normalize_mapping
-from perfattr.preparation import _NormalizedPerformance, _normalize_performance
+from perfattr.preparation import _normalize_performance_source
 
 
-_PERFORMANCE_REQUIRED_COLUMNS = PREPARED_REQUIRED_COLUMNS[:-1]
-_PERFORMANCE_OPTIONAL_COLUMNS = (
-    "contribution",
-    "portfolio_code",
-    "name",
-)
 _MAPPING_COLUMNS_BY_WIDTH = {
     2: ("identifier", "classification_identifier"),
     4: ("from_date", "thru_date", "identifier", "classification_identifier"),
@@ -223,66 +216,6 @@ def _read_performance_frame(
     return frame
 
 
-def _normalize_performance_streams(
-    frame: pd.DataFrame,
-    reconciliation_tolerance: float,
-) -> _NormalizedPerformance:
-    """Normalize one ordinary stream or every code in a master performance frame."""
-    if "portfolio_code" not in frame.columns:
-        return _normalize_performance(
-            frame,
-            "performance CSV",
-            reconciliation_tolerance,
-        )
-
-    source = frame.copy(deep=True)
-    source["portfolio_code"] = normalize_identity(
-        source,
-        "portfolio_code",
-        "performance CSV",
-        PreparationError,
-    )
-    streams = [
-        _normalize_performance(
-            group,
-            f"performance CSV portfolio {code!r}",
-            reconciliation_tolerance,
-        )
-        for code, group in source.groupby(
-            "portfolio_code", sort=True, observed=True, dropna=False
-        )
-    ]
-    if not streams:
-        raise PreparationError("performance CSV must contain performance rows")
-    contribution_was_supplied = streams[0].contribution_was_supplied
-    normalized = pd.concat(
-        [stream.frame for stream in streams], ignore_index=True
-    )
-    return _NormalizedPerformance(normalized, contribution_was_supplied)
-
-
-def _performance_reader_output(
-    normalized: _NormalizedPerformance,
-) -> pd.DataFrame:
-    """Return normalized source columns while preserving contribution provenance."""
-    columns = [*_PERFORMANCE_REQUIRED_COLUMNS]
-    if normalized.contribution_was_supplied:
-        columns.append("contribution")
-    columns.extend(
-        column
-        for column in ("portfolio_code", "name")
-        if column in normalized.frame.columns
-    )
-    result = cast(
-        pd.DataFrame,
-        normalized.frame.loc[:, columns].copy(deep=True),
-    )
-    order = ["thru_date", "identifier"]
-    if "portfolio_code" in result.columns:
-        order.insert(0, "portfolio_code")
-    return result.sort_values(order, kind="stable").reset_index(drop=True)
-
-
 def read_performance_csv(
     path: str | os.PathLike[str],
     *,
@@ -318,7 +251,7 @@ def read_performance_csv(
     local_path = _local_csv_path(path, "performance CSV")
     header, header_line_number = _performance_header(local_path)
     frame = _read_performance_frame(local_path, header, header_line_number)
-    return _performance_reader_output(_normalize_performance_streams(frame, tolerance))
+    return _normalize_performance_source(frame, "performance CSV", tolerance)
 
 
 def read_mapping_csv(path: str | os.PathLike[str]) -> pd.DataFrame:

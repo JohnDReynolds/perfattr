@@ -30,6 +30,7 @@ from perfattr.prepare import PreparationResult, prepare_attribution
 from perfattr.mapping import normalize_mapping
 from perfattr.method import AttributionMethod, EffectLinkingMethod
 from perfattr.preparation import (
+    normalize_performance,
     select_portfolio,
 )
 
@@ -54,6 +55,7 @@ __all__ = [
     "calculate_geometric_attribution",
     "normalize_classification",
     "normalize_mapping",
+    "normalize_performance",
     "prepare_attribution",
     "read_classification_csv",
     "read_mapping_csv",
