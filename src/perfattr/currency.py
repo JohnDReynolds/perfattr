@@ -332,15 +332,6 @@ def _validate_aligned_periods(inputs: _NormalizedCurrencyInputs) -> None:
         )
 
 
-def _identifier_keys(frame: pd.DataFrame, identifier_column: str) -> pd.MultiIndex:
-    """Return sorted period-and-identifier keys for exact universe comparison."""
-    keys = cast(
-        pd.DataFrame,
-        frame.loc[:, [*_PERIOD_COLUMNS, identifier_column]],
-    ).sort_values(["thru_date", "from_date", identifier_column], kind="stable")
-    return pd.MultiIndex.from_frame(keys)
-
-
 def _validate_aligned_universe(
     portfolio: pd.DataFrame,
     benchmark: pd.DataFrame,
@@ -348,9 +339,13 @@ def _validate_aligned_universe(
     family: str,
 ) -> None:
     """Require explicit zero rows instead of synthesizing a missing side."""
-    portfolio_keys = _identifier_keys(portfolio, identifier_column)
-    benchmark_keys = _identifier_keys(benchmark, identifier_column)
-    if not portfolio_keys.equals(benchmark_keys):
+    # Normalization establishes unique, canonically typed and sorted keys on both
+    # sides, with a fresh RangeIndex, so exact column equality also proves alignment.
+    key_columns = (*_PERIOD_COLUMNS, identifier_column)
+    if any(
+        not cast(pd.Series, portfolio[column]).equals(cast(pd.Series, benchmark[column]))
+        for column in key_columns
+    ):
         raise AttributionError(
             f"portfolio and benchmark {family} identifier universes must match "
             "exactly within every period"
@@ -361,29 +356,12 @@ def _validate_common_cash_reference(
     portfolio_markets: pd.DataFrame,
     benchmark_markets: pd.DataFrame,
 ) -> None:
-    """Require one exact local cash reference for each market and period."""
-    key_columns = [*_PERIOD_COLUMNS, "market_identifier"]
-    portfolio_cash = cast(
-        pd.DataFrame,
-        portfolio_markets.loc[:, [*key_columns, "local_cash_return"]],
-    )
-    benchmark_cash = cast(
-        pd.DataFrame,
-        benchmark_markets.loc[:, [*key_columns, "local_cash_return"]],
-    )
-    aligned = portfolio_cash.merge(
-        benchmark_cash,
-        on=key_columns,
-        how="inner",
-        suffixes=("_portfolio", "_benchmark"),
-        validate="one_to_one",
-        sort=False,
-    )
-    portfolio_values = _float_array(aligned, "local_cash_return_portfolio")
-    benchmark_values = _float_array(aligned, "local_cash_return_benchmark")
+    """Require exact local cash equality after market keys have been aligned."""
+    portfolio_values = _float_array(portfolio_markets, "local_cash_return")
+    benchmark_values = _float_array(benchmark_markets, "local_cash_return")
     mismatched = portfolio_values != benchmark_values
     if np.any(mismatched):
-        invalid = aligned.loc[mismatched].iloc[0]
+        invalid = portfolio_markets.iloc[int(np.argmax(mismatched))]
         raise AttributionError(
             "portfolio and benchmark local_cash_return must match exactly at "
             f"{invalid['thru_date']:%Y-%m-%d} market "
